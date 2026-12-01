@@ -159,9 +159,44 @@ def test_a_failure_is_false_and_never_raises(backend, raise_exc):
 	assert auth.record_sign_in("tok", _opener=_fake_opener(raise_exc=raise_exc)) is False
 
 
-@pytest.mark.parametrize("raw", [b'{"recorded": false}', b"not json", b"[]"])
+def _truncated_opener():
+	"""A response whose body is cut off: read() raises IncompleteRead, which is not an OSError."""
+	import http.client
+
+	@contextmanager
+	def opener(request, timeout=None):
+		class _Resp:
+			def read(self_inner):
+				raise http.client.IncompleteRead(b'{"recor', 12)
+
+		yield _Resp()
+
+	return opener
+
+
+def test_a_truncated_response_is_false_and_never_raises(backend):
+	assert auth.record_sign_in("tok", _opener=_truncated_opener()) is False
+
+
+@pytest.mark.parametrize("raw", [b'{"recorded": false}', b'{"recorded": "yes"}', b"{}", b"not json", b"[]", b"\xff\xfe"])
 def test_an_unrecorded_answer_is_false(backend, raw):
 	assert auth.record_sign_in("tok", _opener=_fake_opener(raw_bytes=raw)) is False
+
+
+@pytest.mark.parametrize("raw", [b'{"recorded": false}', b"not json", b"[]"])
+def test_an_unrecorded_answer_is_logged_without_the_token(backend, raw, caplog):
+	"""The backend's own write failing (200, recorded: false) is logged like an HTTP failure."""
+	with caplog.at_level("WARNING"):
+		auth.record_sign_in("secret-id-token", _opener=_fake_opener(raw_bytes=raw))
+	assert "not recorded" in caplog.text
+	assert "secret-id-token" not in caplog.text
+
+
+def test_a_failure_log_never_contains_the_token(backend, caplog):
+	with caplog.at_level("WARNING"):
+		auth.record_sign_in("secret-id-token", _opener=_truncated_opener())
+	assert "not recorded" in caplog.text
+	assert "secret-id-token" not in caplog.text
 
 
 def test_no_backend_url_is_false_without_a_request(monkeypatch):
@@ -192,6 +227,33 @@ def test_run_sign_in_succeeds_when_the_backend_cannot_record(monkeypatch):
 	monkeypatch.setattr(auth, "exchange_code", lambda *a, **k: {"id_token": "goog-id"})
 	monkeypatch.setattr(auth, "sign_in_with_idp", lambda *a, **k: {"localId": "uid-1", "idToken": "fb-tok", "expiresIn": "3600"})
 	monkeypatch.setattr(auth, "record_sign_in", lambda token, _opener=None: False)
+	assert auth.run_sign_in(auth.FirebaseConfig("cid", "sec", "key", "proj"), open_browser=False)["uid"] == "uid-1"
+
+
+def _signed_in_flow(monkeypatch):
+	"""run_sign_in with the browser, Google and Firebase steps all succeeding."""
+	monkeypatch.setattr(auth, "_open_browser", lambda url: None)
+	monkeypatch.setattr(auth, "_wait_for_redirect", lambda server, timeout: ("code", STATE["value"], ""))
+	monkeypatch.setattr(auth, "_url_token", lambda n: STATE["value"])
+	monkeypatch.setattr(auth, "exchange_code", lambda *a, **k: {"id_token": "goog-id"})
+	monkeypatch.setattr(auth, "sign_in_with_idp", lambda *a, **k: {"localId": "uid-1", "idToken": "fb-tok", "expiresIn": "3600"})
+
+
+def test_run_sign_in_survives_a_truncated_backend_response(monkeypatch, backend):
+	"""The regression Hermes found: IncompleteRead from the backend used to fail a valid sign-in."""
+	_signed_in_flow(monkeypatch)
+	session = auth.run_sign_in(auth.FirebaseConfig("cid", "sec", "key", "proj"), open_browser=False, _opener=_truncated_opener())
+	assert session["uid"] == "uid-1"
+	assert session["idToken"] == "fb-tok"
+
+
+def test_run_sign_in_survives_a_crash_while_recording(monkeypatch):
+	_signed_in_flow(monkeypatch)
+
+	def crash(token, _opener=None):
+		raise RuntimeError("bug in record_sign_in")
+
+	monkeypatch.setattr(auth, "record_sign_in", crash)
 	assert auth.run_sign_in(auth.FirebaseConfig("cid", "sec", "key", "proj"), open_browser=False)["uid"] == "uid-1"
 
 

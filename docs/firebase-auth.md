@@ -66,8 +66,7 @@ own front end, so the add-on cannot fake them.
 ```
 
 Add-ons up to 0.5.0 wrote the profile to Firestore themselves. The Firestore
-rules still let them, for their profile fields only (see Part 4), until nobody
-is left on those versions.
+rules still let them, for their profile fields only (see Part 4).
 
 ---
 
@@ -151,9 +150,18 @@ their own document: for example, setting `plan_tier` made the server mint them a
 new free key on every request.
 
 These rules exist for add-ons up to 0.5.0, which write their profile to
-Firestore themselves. From 0.6.0 the add-on writes nothing there. Once the
-backend's `addon_version` field shows nobody is left on 0.5.0 or older, the
-rules can deny clients completely, as LIMA desktop's database does.
+Firestore themselves. From 0.6.0 the add-on writes nothing there. Denying
+clients completely, as LIMA desktop's database does, would make sign-in fail
+on every 0.5.0-or-older install still in use.
+
+**The backend's `addon_version` field cannot show when that is safe.** Old
+add-ons never call `/sign-in`, so they never write it. It only holds the
+version of the user's last sign-in through the backend, so someone who signs in
+on 0.6.0 and later uses an older install still shows 0.6.0. Before closing the
+rules to clients, either get evidence that old add-ons are no longer in use
+that does not rest on this field, or set a deliberate cutoff: the backend
+refuses add-ons below a minimum version and tells users to update, announced
+in advance.
 
 ### Part 5 — Google Cloud OAuth → `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`
 Switch to https://console.cloud.google.com with the **same project** selected.

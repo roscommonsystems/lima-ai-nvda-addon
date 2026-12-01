@@ -12,6 +12,7 @@
 import base64
 import collections
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -193,8 +194,8 @@ def _session_from_idp(body):
 #: firebase_config.LIMA_BACKEND_URL, which binds the add-on to the dev or prod backend.
 SIGN_IN_URL = None
 
-#: This add-on's version, sent as X-LIMA-Addon-Version so the backend can tell when nobody is
-#: left on a version that wrote to Firestore itself. Assigned at init from the manifest.
+#: This add-on's version, sent as X-LIMA-Addon-Version and stored on the user's record as the
+#: version of their last sign-in. Assigned at init from the manifest.
 ADDON_VERSION = ""
 
 #: Sent as User-Agent and stored as the profile's user_agent. Assigned at init
@@ -263,13 +264,24 @@ def record_sign_in(id_token, timeout=15, _opener=None):
 	except urllib.error.HTTPError as e:
 		log.warning("LIMA sign-in was not recorded (HTTP %s)", getattr(e, "code", "?"))
 		return False
-	except (urllib.error.URLError, TimeoutError, OSError) as e:
+	# http.client.HTTPException is not an OSError: a response cut off mid-body raises
+	# IncompleteRead from read(), and it must not escape into run_sign_in.
+	except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as e:
 		log.warning("LIMA sign-in was not recorded: %r", e)
 		return False
 	try:
-		return bool(json.loads(raw.decode("utf-8")).get("recorded"))
+		body = json.loads(raw.decode("utf-8"))
 	except (ValueError, AttributeError):
+		log.warning("LIMA sign-in was not recorded: the backend's answer was not JSON")
 		return False
+	if not isinstance(body, dict):
+		log.warning("LIMA sign-in was not recorded: unexpected answer from the backend")
+		return False
+	if body.get("recorded") is not True:
+		# The backend's own write failed (it answers 200 with recorded: false).
+		log.warning("LIMA sign-in was not recorded: the backend could not save it (recorded=%r)", body.get("recorded"))
+		return False
+	return True
 
 
 # --- Loopback sign-in --------------------------------------------------------
@@ -472,7 +484,12 @@ def run_sign_in(config, timeout=180, open_browser=True, _opener=None):
 	if not session["uid"] or not session["idToken"]:
 		raise AuthError("auth_error")
 
-	record_sign_in(session["idToken"], _opener=_opener)
+	# The sign-in has already succeeded. record_sign_in() never raises by design; this keeps
+	# a bug in it from turning a valid session into a failed sign-in.
+	try:
+		record_sign_in(session["idToken"], _opener=_opener)
+	except Exception:
+		log.exception("LIMA could not record the sign-in")
 	return session
 
 
