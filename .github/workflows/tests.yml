@@ -1,0 +1,43 @@
+name: Portable tests
+
+on:
+  push:
+    branches: [main, 'hermes/tests-**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  portable:
+    name: Portable unit and package tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.13']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install build and test tooling (disposable runner only)
+        run: |
+          python -m venv "$RUNNER_TEMP/test-venv"
+          "$RUNNER_TEMP/test-venv/bin/python" -m pip install -r requirements-test.txt
+      - name: Build and run three offline orders
+        shell: bash
+        run: bash tests/run_offline.sh
+      - name: Preserve per-seed reports and logs, including failures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-python-${{ matrix.python }}-${{ github.event.pull_request.head.sha || github.sha }}
+          path: ${{ runner.temp }}/portable-reports/
+          if-no-files-found: error
+          retention-days: 14
