@@ -3,6 +3,8 @@ import hashlib
 import json
 import urllib.error
 from contextlib import contextmanager
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -204,7 +206,28 @@ def test_no_backend_url_is_false_without_a_request(monkeypatch):
 	assert auth.record_sign_in("tok", _opener=_fake_opener(raise_exc=AssertionError("no request expected"))) is False
 
 
-def test_run_sign_in_records_through_the_backend(monkeypatch):
+@pytest.fixture
+def callback_socket(monkeypatch):
+	"""Fake only auth's listener; keep the suite's real-socket guard intact."""
+	server = Mock(spec_set=["setsockopt", "bind", "listen", "getsockname", "close"])
+	server.getsockname.return_value = ("127.0.0.1", 54321)
+	factory = Mock(return_value=server)
+	socket_module = auth.socket
+	monkeypatch.setattr(auth, "socket", SimpleNamespace(
+		socket=factory,
+		AF_INET=socket_module.AF_INET,
+		SOCK_STREAM=socket_module.SOCK_STREAM,
+		SOL_SOCKET=socket_module.SOL_SOCKET,
+		SO_REUSEADDR=socket_module.SO_REUSEADDR,
+	))
+	yield server
+	factory.assert_called_once_with(socket_module.AF_INET, socket_module.SOCK_STREAM)
+	server.bind.assert_called_once_with(("127.0.0.1", 0))
+	server.listen.assert_called_once_with(1)
+	server.close.assert_called_once_with()
+
+
+def test_run_sign_in_records_through_the_backend(monkeypatch, callback_socket):
 	recorded = []
 	monkeypatch.setattr(auth, "_open_browser", lambda url: None)
 	monkeypatch.setattr(auth, "_wait_for_redirect", lambda server, timeout: ("code", STATE["value"], "Mozilla/5.0"))
@@ -220,7 +243,7 @@ def test_run_sign_in_records_through_the_backend(monkeypatch):
 	assert session["uid"] == "uid-1"
 
 
-def test_run_sign_in_succeeds_when_the_backend_cannot_record(monkeypatch):
+def test_run_sign_in_succeeds_when_the_backend_cannot_record(monkeypatch, callback_socket):
 	monkeypatch.setattr(auth, "_open_browser", lambda url: None)
 	monkeypatch.setattr(auth, "_wait_for_redirect", lambda server, timeout: ("code", STATE["value"], ""))
 	monkeypatch.setattr(auth, "_url_token", lambda n: STATE["value"])
@@ -239,7 +262,7 @@ def _signed_in_flow(monkeypatch):
 	monkeypatch.setattr(auth, "sign_in_with_idp", lambda *a, **k: {"localId": "uid-1", "idToken": "fb-tok", "expiresIn": "3600"})
 
 
-def test_run_sign_in_survives_a_truncated_backend_response(monkeypatch, backend):
+def test_run_sign_in_survives_a_truncated_backend_response(monkeypatch, backend, callback_socket):
 	"""The regression Hermes found: IncompleteRead from the backend used to fail a valid sign-in."""
 	_signed_in_flow(monkeypatch)
 	session = auth.run_sign_in(auth.FirebaseConfig("cid", "sec", "key", "proj"), open_browser=False, _opener=_truncated_opener())
@@ -247,7 +270,7 @@ def test_run_sign_in_survives_a_truncated_backend_response(monkeypatch, backend)
 	assert session["idToken"] == "fb-tok"
 
 
-def test_run_sign_in_survives_a_crash_while_recording(monkeypatch):
+def test_run_sign_in_survives_a_crash_while_recording(monkeypatch, callback_socket):
 	_signed_in_flow(monkeypatch)
 
 	def crash(token, _opener=None):
